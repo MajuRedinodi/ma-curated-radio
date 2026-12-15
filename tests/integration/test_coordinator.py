@@ -122,3 +122,65 @@ async def test_re_picking_the_song_playing_still_builds(hass, listening, queue):
     await hass.async_block_till_done()
 
     assert listening == [MODE_REPLACE]
+
+
+OLD = "tidal://track/old"
+
+
+async def test_a_player_that_comes_back_is_primed_so_its_first_pick_counts(
+    hass, entry
+):
+    """15 December, from the car. Home Assistant restarted while the phone
+    was away, so the startup reading of its queue failed: Music Assistant
+    will not read the queue of a player that is unavailable. The phone came
+    back hours later holding yesterday's station, and the first song asked
+    for by voice was inserted ahead of it. With no expectation to break it
+    could not count as a pick, the old station still had tracks left, so
+    nothing was built at all."""
+    facts = {"current": OLD, "next": OURS, "items": 5}
+
+    async def get_queue(call):
+        if hass.states.get(PLAYER).state == "unavailable":
+            raise ValueError("did not match any entities")
+        return {
+            PLAYER: {
+                "queue_id": "queue-1",
+                "current_item": {
+                    "media_item": {
+                        "uri": facts["current"],
+                        "name": "Something",
+                        "artists": [{"name": "Somebody", "uri": "artist/1"}],
+                    }
+                },
+                "next_item": {"media_item": {"uri": facts["next"], "name": "Next"}},
+                "items": facts["items"],
+                "current_index": 0,
+            }
+        }
+
+    hass.services.async_register(
+        MA_DOMAIN, "get_queue", get_queue, supports_response=SupportsResponse.ONLY
+    )
+    hass.config_entries.async_update_entry(entry, options={CONF_SETTLE_SECONDS: 0})
+    hass.states.async_set(PLAYER, "unavailable", {})
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    runs: list[str] = []
+
+    async def record(mode, *, continuing=True):
+        runs.append(mode)
+
+    entry.runtime_data.engine.async_run = record
+
+    # The phone reconnects, idle, still holding the old station.
+    hass.states.async_set(PLAYER, "idle", _attrs(0, dt_util.utcnow(), track=OLD))
+    await hass.async_block_till_done()
+    assert runs == []
+
+    # The voice request: one song inserted ahead of the old station.
+    facts.update(current=PICK, next=OLD, items=6)
+    hass.states.async_set(PLAYER, "playing", _attrs(0, dt_util.utcnow()))
+    await hass.async_block_till_done()
+
+    assert runs == [MODE_REPLACE]

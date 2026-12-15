@@ -13,6 +13,7 @@ import logging
 from datetime import datetime
 from typing import Any
 
+from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import (
     CALLBACK_TYPE,
     Event,
@@ -222,6 +223,21 @@ class CuratedRadioDetector:
         old_state = event.data["old_state"]
         if new_state is None:
             return
+        if (
+            (old_state is None or old_state.state == STATE_UNAVAILABLE)
+            and new_state.state != STATE_UNAVAILABLE
+            and not self._expected_next
+            and (self._priming is None or self._priming.done())
+        ):
+            # The player has just come back, and the startup reading never
+            # happened: Music Assistant will not read the queue of a player
+            # that is unavailable. A phone is offline at almost every Home
+            # Assistant restart, so without this the first song asked for
+            # in the car met an empty expectation, could not count as a
+            # pick, and built nothing. Observed 15 December: "Jingle Bells"
+            # by voice from the car, HA restarted the night before while
+            # the phone was away, no station.
+            self._priming = self._hass.async_create_task(self._async_prime())
         new_track = new_state.attributes.get("media_content_id")
         changed = track_started(new_state.state, new_track, self._playing_track)
         if not changed and not track_restarted(
