@@ -184,3 +184,78 @@ async def test_a_player_that_comes_back_is_primed_so_its_first_pick_counts(
     await hass.async_block_till_done()
 
     assert runs == [MODE_REPLACE]
+
+
+async def test_a_phone_that_attaches_to_its_queue_late_is_still_primed(
+    hass, entry
+):
+    """16 December, from the car. The phone reported itself 37 ms before it
+    had attached to its Music Assistant queue, so the one reading taken as
+    it came back was refused ("not playing from a Music Assistant queue").
+    Nothing tried again, and "Bang!" asked for by voice four minutes later
+    was inserted into the old station without building anything."""
+    facts = {"current": OLD, "next": OURS, "items": 28}
+    reads: list[str] = []
+
+    async def get_queue(call):
+        reads.append(hass.states.get(PLAYER).state)
+        if not hass.states.get(PLAYER).attributes.get("active_queue"):
+            raise ValueError("The player is not playing from a Music Assistant queue")
+        return {
+            PLAYER: {
+                "queue_id": "queue-1",
+                "current_item": {
+                    "media_item": {
+                        "uri": facts["current"],
+                        "name": "Something",
+                        "artists": [{"name": "Somebody", "uri": "artist/1"}],
+                    }
+                },
+                "next_item": {"media_item": {"uri": facts["next"], "name": "Next"}},
+                "items": facts["items"],
+                "current_index": 9,
+            }
+        }
+
+    hass.services.async_register(
+        MA_DOMAIN, "get_queue", get_queue, supports_response=SupportsResponse.ONLY
+    )
+    hass.config_entries.async_update_entry(entry, options={CONF_SETTLE_SECONDS: 0})
+    hass.states.async_set(PLAYER, "unavailable", {})
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    runs: list[str] = []
+
+    async def record(mode, *, continuing=True):
+        runs.append(mode)
+
+    entry.runtime_data.engine.async_run = record
+
+    # The phone comes back, not yet attached to its queue: refused.
+    hass.states.async_set(PLAYER, "idle", {"active_queue": None})
+    await hass.async_block_till_done()
+    # Attached, holding the old station.
+    attached = {"active_queue": "queue-1"}
+    hass.states.async_set(
+        PLAYER, "idle", {**_attrs(0, dt_util.utcnow(), track=OLD), **attached}
+    )
+    await hass.async_block_till_done()
+    assert runs == []
+    primed_after = len(reads)
+
+    # Once one reading has got through, ordinary updates do not read again.
+    hass.states.async_set(
+        PLAYER, "idle", {**_attrs(5, dt_util.utcnow(), track=OLD), **attached}
+    )
+    await hass.async_block_till_done()
+    assert len(reads) == primed_after
+
+    # The voice request: one song inserted ahead of the old station.
+    facts.update(current=PICK, next=OLD, items=29)
+    hass.states.async_set(
+        PLAYER, "playing", {**_attrs(0, dt_util.utcnow()), **attached}
+    )
+    await hass.async_block_till_done()
+
+    assert runs == [MODE_REPLACE]
