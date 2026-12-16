@@ -60,6 +60,7 @@ from .facts import (
     MISS_NO_ARTICLE,
     MISS_NO_DATE,
     MISS_WRONG_ARTIST,
+    SOURCE_MUSICDB,
     Fact,
     FactBook,
 )
@@ -132,6 +133,7 @@ from .ma import (
     async_play_media,
     async_search_tracks,
 )
+from .musicdb import async_lookup as async_musicdb_lookup
 from .probe import Sample, rank_agreement, sample_for
 from .session import ListeningSession
 from .settings import Settings
@@ -155,8 +157,12 @@ def _note(fact: Fact) -> tuple[str, ...]:
     gap.
     """
     parts: list[str] = []
-    if fact.year is not None:
-        parts.append(str(fact.year))
+    if (year := fact.best_year) is not None:
+        # Marked when the year came from MusicDB, so a record that sounds
+        # out of era can be traced to the source that dated it.
+        parts.append(
+            f"{year} (MusicDB)" if fact.year_source == SOURCE_MUSICDB else str(year)
+        )
     if (chart := fact.best_chart) is not None:
         parts.append(f"{chart[0]} {chart[1]}")
     return tuple(parts)
@@ -258,6 +264,12 @@ class BatchResult:
     # timestamps restart with Home Assistant, and a restored batch would
     # otherwise look as though it had just been built.
     built_at: str = ""
+    # Whether MusicDB was asked for this batch: "off" with no address set,
+    # "ok" when it answered, "down" when it could not be reached and the
+    # batch ran on Wikipedia alone. And how many of the queued records it
+    # supplied the year for.
+    musicdb: str = ""
+    years_from_musicdb: int = 0
 
     @property
     def ran(self) -> bool:
@@ -299,6 +311,10 @@ class CuratedRadioEngine:
         # are dated out of a separate allowance this cannot touch, so a
         # long selection can no longer leave the batch itself undated.
         self._lane_lookups_left = LANE_LOOKUPS_PER_BATCH
+        # Whether MusicDB is worth asking for the rest of this batch. Reset
+        # per batch like the budget above: one failure stops the asking
+        # until the next batch, which tries again.
+        self._musicdb_state = "off"
         self._history = TitleHistory(settings.history_minutes, HEARD_MINUTES)
         self._native = NativeClient(hass, settings.ma_config_entry_id)
         self._lock = asyncio.Lock()
@@ -564,6 +580,7 @@ class CuratedRadioEngine:
     async def _async_build(self, mode: str, *, continuing: bool = True) -> BatchResult:
         """Do the work of one batch."""
         self._lane_lookups_left = LANE_LOOKUPS_PER_BATCH
+        self._musicdb_state = "ok" if self._settings.musicdb_url else "off"
         settings = self._settings
         queue = await async_get_queue(self._hass, settings.player)
         if queue is None:
@@ -757,7 +774,11 @@ class CuratedRadioEngine:
         # cost is looking up the few drawn records that will not be
         # played, which is four in a batch of twenty.
         known = await self._async_known(pool_artists, per_artist, title_by_uri)
-        years = {uri: fact.year for uri, fact in known.items() if fact.year is not None}
+        years = {
+            uri: year
+            for uri, fact in known.items()
+            if (year := fact.best_year) is not None
+        }
         gold = self._mark_gold(
             pool_artists, per_artist, title_by_uri, years, tiers, pools.share
         )
@@ -857,6 +878,11 @@ class CuratedRadioEngine:
         playing = set(enqueued)
         played_years = {uri: y for uri, y in years.items() if uri in playing}
         notes = {uri: _note(f) for uri, f in known.items() if uri in playing}
+        from_db = sum(
+            1
+            for uri, f in known.items()
+            if uri in playing and f.year_source == SOURCE_MUSICDB
+        )
 
         _LOGGER.debug(
             "Queued %s track(s) in %s mode, led by %s, neighbours from %s, via %s; "
@@ -890,6 +916,8 @@ class CuratedRadioEngine:
             power_short=max(0, wanted_power - counts.get(TIER_POWER, 0)),
             off_era=len(stale),
             built_at=dt_util.utcnow().isoformat() if enqueued else "",
+            musicdb=self._musicdb_state,
+            years_from_musicdb=from_db,
         )
 
     async def _async_pools(
@@ -1888,6 +1916,7 @@ class CuratedRadioEngine:
         the ones it goes on to reject, and those are the requests worth
         giving up first.
         """
+        await self._async_ask_musicdb([(artist, title)])
         if not self._facts.needs_lookup(artist, base):
             return self._facts.touch(artist, base)
         if self._lane_lookups_left <= 0:
@@ -2164,15 +2193,57 @@ class CuratedRadioEngine:
             for artist, uris in zip(pool_artists, per_artist, strict=True)
             for uri in uris
         ]
-        await self._async_learn_all(
-            [(who, title) for who, title, _ in drawn], PLAYED_LOOKUPS_PER_BATCH
-        )
+        pairs = [(who, title) for who, title, _ in drawn]
+        # One request for the whole batch, before Wikipedia, so a record
+        # Wikipedia cannot date still arrives with a year.
+        await self._async_ask_musicdb(pairs)
+        await self._async_learn_all(pairs, PLAYED_LOOKUPS_PER_BATCH)
         known: dict[str, Fact] = {}
         for who, title, uri in drawn:
             fact = self._facts.get(who, base_title(title))
             if fact is not None:
                 known[uri] = fact
         return known
+
+    async def _async_ask_musicdb(self, pairs: list[tuple[str, str]]) -> None:
+        """Ask MusicDB about the records it has not answered recently.
+
+        Nothing at all happens with no address set, which is every install
+        but one. No budget, unlike Wikipedia: a whole batch is one request
+        answered in a tenth of a second. A failure marks the service down
+        for the rest of the batch, so a server that is off costs one
+        timeout rather than one per record, and the batch goes on with
+        Wikipedia exactly as it would have without MusicDB.
+        """
+        if self._musicdb_state != "ok":
+            return
+        wanted: list[tuple[str, str, str]] = []
+        seen: set[tuple[str, str]] = set()
+        for artist, title in pairs:
+            base = base_title(title)
+            key = (artist.lower(), base)
+            if not base or key in seen or not self._facts.needs_musicdb(artist, base):
+                continue
+            seen.add(key)
+            wanted.append((artist, title, base))
+        if not wanted:
+            return
+        answers = await async_musicdb_lookup(
+            self._session,
+            self._settings.musicdb_url,
+            [(artist, title) for artist, title, _ in wanted],
+        )
+        if answers is None:
+            _LOGGER.info("MusicDB did not answer; this batch uses Wikipedia alone")
+            self._musicdb_state = "down"
+            return
+        for (artist, _, base), answer in zip(wanted, answers, strict=True):
+            self._facts.absorb(artist, base, year=answer.year, hot100=answer.hot100)
+        _LOGGER.debug(
+            "MusicDB answered %s record(s), %s with a year",
+            len(answers),
+            sum(1 for answer in answers if answer.year is not None),
+        )
 
     async def _async_learn_all(
         self, pairs: list[tuple[str, str]], budget: int

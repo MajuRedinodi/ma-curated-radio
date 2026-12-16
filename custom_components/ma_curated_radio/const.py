@@ -33,6 +33,9 @@ CONF_FILTER_LIVE: Final = "filter_live"
 CONF_FILTER_REMIX: Final = "filter_remix"
 CONF_SEED_FROM_SONG: Final = "seed_from_song"
 CONF_FILTER_HOLIDAY: Final = "filter_holiday"
+# Address of a private MusicDB web service, such as http://172.16.30.14:8770.
+# Empty means off, which is how every install other than its owner runs.
+CONF_MUSICDB_URL: Final = "musicdb_url"
 
 # --- Defaults ----------------------------------------------------------------
 
@@ -49,6 +52,7 @@ HEARD_MINUTES: Final = 480
 DEFAULT_SETTLE_SECONDS: Final = 3
 DEFAULT_COOLDOWN_SECONDS: Final = 120
 DEFAULT_PROVIDER_FILTER: Final = ""
+DEFAULT_MUSICDB_URL: Final = ""
 DEFAULT_FILTER_LIVE: Final = True
 # Off by default: a remix is sometimes the version people know, and the one
 # that jarred (Elton John and Dua Lipa's "Cold Heart" in an hour of 70s rock)

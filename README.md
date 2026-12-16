@@ -161,6 +161,7 @@ whichever style is selected, so tuning one cannot quietly retune another.
 | Skip live recordings [on] | Live versions rank high in popularity searches and rarely suit background listening. |
 | Skip remixes [off] | Drops remixes and club mixes. Off by default, since a remix is sometimes the version people know. Worth turning on for a station whose era the remixes are not from: an hour of seventies rock does not want a 2021 dance remix, however big it is. |
 | Skip holiday tracks [on] | A popularity ranking will surface an artist's Christmas album in September. |
+| MusicDB address [empty] | Optional, and almost nobody has one: the address of a private MusicDB web service. See [A private music database](#a-private-music-database). Empty turns it off. |
 
 ## A dashboard to paste in
 
@@ -798,6 +799,32 @@ whatever was in it, and a batch of genuine smashes had five of them filed
 as album cuts by arithmetic. Simulated against the real curves, a
 Balanced 80s batch now comes out 95% recognisable where terciles made it
 67% by construction.
+
+### A private music database
+
+Optional, and off unless the **MusicDB address** option is set. It exists
+for one household that keeps its own music database behind a small
+read-only web service, and an ordinary install never sees it.
+
+Where it is set, each batch asks it about every record in one request,
+before Wikipedia. What it supplies:
+
+- **A release year.** Where Wikipedia also has one, the earlier of the two
+  wins. The errors worth fearing all run late, a reissue or a compilation
+  dated decades after the record, and the earlier answer cancels them
+  whichever source made one. A year set by hand is never second-guessed.
+- **The record's US Hot 100 peak**, shown beside it in the batch listing.
+
+Wikipedia is still asked, because its genres keep the lane. A year that
+came from the database is marked `(MusicDB)` in the batch listing, and
+the batch sensor carries `musicdb` (`off`, `ok` or `down`) and
+`years_from_musicdb`.
+
+It is never a reason for a station to stop. A database that does not
+answer is left alone for the rest of that batch, which runs on Wikipedia
+exactly as it would have without it, and the next batch tries again. Its
+answers are kept with everything else known about a record and refreshed
+monthly, so a correction in the database reaches the station by itself.
 
 ## Telling it a song is wrong
 

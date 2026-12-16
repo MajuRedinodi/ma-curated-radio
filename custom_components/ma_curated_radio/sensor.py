@@ -146,6 +146,11 @@ class LastBatchSensor(CuratedRadioEntity, SensorEntity):
             # How many records anything is known about at all, which
             # should climb across an evening and hold over a restart.
             "records_known": self.runtime.engine.facts_known,
+            # Whether the optional MusicDB was asked (off, ok or down), and
+            # how many queued records it dated. A batch that sounds out of
+            # era can be traced to the source that placed it.
+            "musicdb": result.musicdb or None,
+            "years_from_musicdb": result.years_from_musicdb,
             # The real time the batch was built. The sensor's own
             # timestamps restart with Home Assistant; this does not.
             "built_at": result.built_at or None,

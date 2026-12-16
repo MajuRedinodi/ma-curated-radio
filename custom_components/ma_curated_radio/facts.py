@@ -58,6 +58,19 @@ MISS_NONE: Final = ""
 
 MISS_KINDS: Final = (MISS_NO_ARTICLE, MISS_NO_DATE, MISS_WRONG_ARTIST)
 
+# How long a MusicDB answer is believed before it is asked again. Unlike a
+# Wikipedia hit this does expire, because the database is being worked on
+# and a correction there should reach the station without anyone clearing
+# a cache by hand.
+DB_REFRESH_DAYS: Final = 30
+
+# Where a record's year came from, for the batch listing.
+SOURCE_WIKIPEDIA: Final = "wikipedia"
+SOURCE_MUSICDB: Final = "musicdb"
+
+# The chart a MusicDB placing belongs to, as the batch listing names it.
+HOT_100: Final = "US Hot 100"
+
 
 def _today() -> int:
     """Today as a count of days.
@@ -159,16 +172,57 @@ class Fact:
     # It has to be written from the first record or a future cleanup can
     # only delete blindly.
     seen: int = 0
+    # What the private music database said, kept apart from Wikipedia's
+    # answer rather than written over it, so each can be refreshed on its
+    # own schedule and a wrong year can be traced to whichever source gave
+    # it. ``db_day`` is the day it was last asked, and 0 means never.
+    db_year: int | None = None
+    hot100: int | None = None
+    db_day: int = 0
+    # Set on a record the database created before Wikipedia was ever asked
+    # about it. Without this a record that holds only a MusicDB answer
+    # would look like a finished Wikipedia lookup and never get one, and
+    # with it the lane would lose Wikipedia's genres for good. Stored the
+    # negative way round so every record written before it existed reads
+    # as having been asked, which it was.
+    unasked: bool = False
+
+    @property
+    def best_year(self) -> int | None:
+        """The year this record is taken to be from.
+
+        The earlier of the two sources, when both answer. The errors worth
+        guarding against all run late, a reissue or a compilation dated
+        decades after the record, and taking the earlier answer is what
+        cancels them whichever source made one. A year set by hand is
+        never second-guessed.
+        """
+        if self.fixed or self.db_year is None:
+            return self.year
+        if self.year is None:
+            return self.db_year
+        return min(self.year, self.db_year)
+
+    @property
+    def year_source(self) -> str:
+        """Which source the best year came from, or "" if none did."""
+        best = self.best_year
+        if best is None:
+            return ""
+        if self.year is not None and best == self.year:
+            return SOURCE_WIKIPEDIA
+        return SOURCE_MUSICDB
 
     @property
     def known(self) -> bool:
         """Whether this record answers anything at all."""
-        return self.year is not None or bool(self.genres)
+        return self.best_year is not None or bool(self.genres)
 
     @property
     def decade(self) -> int | None:
         """The decade this record belongs to, if its year is known."""
-        return None if self.year is None else self.year // 10 * 10
+        best = self.best_year
+        return None if best is None else best // 10 * 10
 
     @property
     def best_chart(self) -> tuple[str, int] | None:
@@ -177,9 +231,19 @@ class Fact:
         None where nothing was found, which is not the same as saying it
         never charted. See the note on ``charts``.
         """
-        if not self.charts:
+        charts = list(self.charts)
+        if self.hot100 is not None:
+            charts.append((HOT_100, self.hot100))
+        if not charts:
             return None
-        return min(self.charts, key=lambda pair: pair[1])
+        return min(charts, key=lambda pair: pair[1])
+
+    def db_stale(self, *, today: int | None = None) -> bool:
+        """Whether the database is worth asking about this record now."""
+        if not self.db_day:
+            return True
+        now = _today() if today is None else today
+        return now - self.db_day >= DB_REFRESH_DAYS
 
     def stale(self, *, today: int | None = None) -> bool:
         """Whether a failed lookup is old enough to be worth retrying.
@@ -197,6 +261,8 @@ class Fact:
     def from_dict(cls, data: Mapping[str, Any]) -> Fact:
         """Read one record, defaulting anything an older file lacks."""
         year = data.get("year")
+        db_year = data.get("db_year")
+        hot100 = data.get("hot100")
         miss = str(data.get("miss") or MISS_NONE)
         return cls(
             year=int(year) if year is not None else None,
@@ -206,6 +272,10 @@ class Fact:
             miss=miss if miss in MISS_KINDS else MISS_NONE,
             fixed=bool(data.get("fixed")),
             seen=int(data.get("seen") or 0),
+            db_year=int(db_year) if db_year is not None else None,
+            hot100=int(hot100) if hot100 is not None else None,
+            db_day=int(data.get("db_day") or 0),
+            unasked=bool(data.get("unasked")),
         )
 
     def as_dict(self) -> dict[str, Any]:
@@ -229,6 +299,14 @@ class Fact:
             data["miss"] = self.miss
         if self.fixed:
             data["fixed"] = True
+        if self.db_year is not None:
+            data["db_year"] = self.db_year
+        if self.hot100 is not None:
+            data["hot100"] = self.hot100
+        if self.db_day:
+            data["db_day"] = self.db_day
+        if self.unasked:
+            data["unasked"] = True
         return data
 
 
@@ -279,7 +357,49 @@ class FactBook:
         lookup old enough to retry.
         """
         fact = self.get(artist, base)
-        return fact is None or fact.stale()
+        return fact is None or fact.unasked or fact.stale()
+
+    def needs_musicdb(self, artist: str, base: str) -> bool:
+        """Whether the music database is worth asking about this record.
+
+        Separate from ``needs_lookup`` because the two sources run on
+        different clocks: a Wikipedia hit is kept for good, a database
+        answer is refreshed monthly so corrections there arrive by
+        themselves. A hand-set record needs neither.
+        """
+        fact = self.get(artist, base)
+        if fact is None:
+            return True
+        return not fact.fixed and fact.db_stale()
+
+    def absorb(
+        self,
+        artist: str,
+        base: str,
+        *,
+        year: int | None,
+        hot100: int | None,
+    ) -> Fact:
+        """Record what the music database said, leaving Wikipedia's answer.
+
+        Written even when the database had nothing, since "it does not
+        know this record" is an answer worth keeping for a month rather
+        than asking again every batch.
+        """
+        key = fact_key(artist, base)
+        held = self._records.get(key)
+        today = _today()
+        if held is None:
+            fact = Fact(
+                db_year=year, hot100=hot100, db_day=today, unasked=True, seen=today
+            )
+        else:
+            fact = replace(
+                held, db_year=year, hot100=hot100, db_day=today, seen=today
+            )
+        self._records[key] = fact
+        self._changed()
+        return fact
 
     def remember(
         self,
@@ -313,6 +433,12 @@ class FactBook:
             fixed=fixed,
             seen=_today(),
         )
+        if held is not None:
+            # The database's answer is a separate source on its own clock,
+            # so a Wikipedia lookup carries it forward rather than wiping it.
+            fact = replace(
+                fact, db_year=held.db_year, hot100=held.hot100, db_day=held.db_day
+            )
         self._records[key] = fact
         self._changed()
         return fact

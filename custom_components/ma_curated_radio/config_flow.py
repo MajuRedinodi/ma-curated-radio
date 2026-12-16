@@ -32,6 +32,7 @@ from .const import (
     CONF_MA_CONFIG_ENTRY_ID,
     CONF_MAX_CONSECUTIVE,
     CONF_MIN_DURATION,
+    CONF_MUSICDB_URL,
     CONF_PLAYER,
     CONF_PROVIDER_FILTER,
     CONF_REFILL_THRESHOLD,
@@ -51,6 +52,7 @@ from .const import (
     DEFAULT_HISTORY_MINUTES,
     DEFAULT_MAX_CONSECUTIVE,
     DEFAULT_MIN_DURATION,
+    DEFAULT_MUSICDB_URL,
     DEFAULT_PROVIDER_FILTER,
     DEFAULT_REFILL_THRESHOLD,
     DEFAULT_SEED_LEAN,
@@ -205,6 +207,16 @@ def _options_schema(current: dict[str, Any]) -> vol.Schema:
                 CONF_FILTER_HOLIDAY,
                 default=value(CONF_FILTER_HOLIDAY, DEFAULT_FILTER_HOLIDAY),
             ): selector.BooleanSelector(),
+            # Last and optional: a private service almost nobody has, so it
+            # sits below everything an ordinary install tunes.
+            vol.Optional(
+                CONF_MUSICDB_URL,
+                description={
+                    "suggested_value": value(CONF_MUSICDB_URL, DEFAULT_MUSICDB_URL)
+                },
+            ): selector.TextSelector(
+                selector.TextSelectorConfig(type=selector.TextSelectorType.URL)
+            ),
         }
     )
 
@@ -324,7 +336,11 @@ class MaCuratedRadioOptionsFlow(OptionsFlow):
                 data=merge_options(
                     self.config_entry.options,
                     _coerce_ints(user_input),
-                    clearable=(CONF_COOLDOWN_ENTITY, CONF_PROVIDER_FILTER),
+                    clearable=(
+                        CONF_COOLDOWN_ENTITY,
+                        CONF_PROVIDER_FILTER,
+                        CONF_MUSICDB_URL,
+                    ),
                 )
             )
 

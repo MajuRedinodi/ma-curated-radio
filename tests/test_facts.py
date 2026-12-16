@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 from facts import (
+    DB_REFRESH_DAYS,
     MISS_EXPIRY_DAYS,
     MISS_NO_ARTICLE,
     MISS_NO_DATE,
@@ -390,3 +391,86 @@ def test_placings_are_remembered_alongside_everything_else():
     book.remember(*HANK, year=1951, charts=[("US", 63)])
     assert (fact := book.get(*HANK)) is not None
     assert fact.charts == (("US", 63),)
+
+
+# --- What MusicDB adds ---------------------------------------------------
+
+DOLLY = ("Dolly Parton", "jolene")
+
+
+def test_the_earlier_of_two_years_wins() -> None:
+    """Reissue errors run late, so the earlier answer is the one to trust."""
+    assert Fact(year=1970, db_year=1951).best_year == 1951
+    assert Fact(year=1951, db_year=1970).best_year == 1951
+
+
+def test_either_source_alone_dates_the_record() -> None:
+    assert Fact(db_year=1973).best_year == 1973
+    assert Fact(db_year=1973).decade == 1970
+    assert Fact(year=1973).best_year == 1973
+
+
+def test_a_hand_set_year_is_never_second_guessed() -> None:
+    assert Fact(year=1975, fixed=True, db_year=1960).best_year == 1975
+
+
+def test_the_year_says_where_it_came_from() -> None:
+    assert Fact(year=1951, db_year=1970).year_source == "wikipedia"
+    assert Fact(year=1970, db_year=1951).year_source == "musicdb"
+    assert Fact(db_year=1973).year_source == "musicdb"
+    assert Fact().year_source == ""
+
+
+def test_a_hot_100_peak_counts_as_a_chart() -> None:
+    assert Fact(hot100=16).best_chart == ("US Hot 100", 16)
+    assert Fact(charts=(("UK", 7),), hot100=16).best_chart == ("UK", 7)
+
+
+def test_musicdb_first_still_leaves_wikipedia_to_ask() -> None:
+    """A record the database created must still get Wikipedia's genres."""
+    book = FactBook()
+    book.absorb(*DOLLY, year=1973, hot100=16)
+    assert book.needs_lookup(*DOLLY)
+    assert not book.needs_musicdb(*DOLLY)
+    book.remember(*DOLLY, year=1974, genres=["country"], article="Jolene (song)")
+    fact = book.get(*DOLLY)
+    assert fact is not None
+    assert not book.needs_lookup(*DOLLY)
+    assert (fact.year, fact.db_year, fact.hot100) == (1974, 1973, 16)
+    assert fact.best_year == 1973
+
+
+def test_absorbing_keeps_what_wikipedia_said() -> None:
+    book = FactBook()
+    book.remember(*DOLLY, year=1974, genres=["country"], article="Jolene (song)")
+    book.absorb(*DOLLY, year=None, hot100=None)
+    fact = book.get(*DOLLY)
+    assert fact is not None
+    assert (fact.year, fact.genres, fact.article) == (1974, ("country",), "Jolene (song)")
+    assert not book.needs_lookup(*DOLLY)
+
+
+def test_a_database_answer_is_refreshed_monthly() -> None:
+    fact = Fact(db_year=1973, db_day=1000)
+    assert not fact.db_stale(today=1000 + DB_REFRESH_DAYS - 1)
+    assert fact.db_stale(today=1000 + DB_REFRESH_DAYS)
+    assert Fact(year=1973).db_stale()
+
+
+def test_a_hand_set_record_is_not_sent_to_the_database() -> None:
+    book = FactBook()
+    book.remember(*DOLLY, year=1973, fixed=True)
+    assert not book.needs_musicdb(*DOLLY)
+
+
+def test_musicdb_fields_survive_the_file() -> None:
+    fact = Fact(year=1974, db_year=1973, hot100=16, db_day=20000, unasked=True, seen=5)
+    assert Fact.from_dict(fact.as_dict()) == fact
+
+
+def test_an_old_record_reads_as_already_asked_of_wikipedia() -> None:
+    """Every record written before MusicDB existed was a Wikipedia lookup."""
+    old = Fact.from_dict({"seen": 5, "year": 1951})
+    assert not old.unasked
+    assert old.db_stale()
+    assert "db_year" not in Fact(year=1951).as_dict()

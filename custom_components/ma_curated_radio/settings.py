@@ -28,6 +28,7 @@ from .const import (
     CONF_MAX_ARTISTS,
     CONF_MAX_CONSECUTIVE,
     CONF_MIN_DURATION,
+    CONF_MUSICDB_URL,
     CONF_PLAYER,
     CONF_POPULARITY_FLOOR,
     CONF_PROVIDER_FILTER,
@@ -52,6 +53,7 @@ from .const import (
     DEFAULT_HISTORY_MINUTES,
     DEFAULT_MAX_CONSECUTIVE,
     DEFAULT_MIN_DURATION,
+    DEFAULT_MUSICDB_URL,
     DEFAULT_POPULARITY_FLOOR,
     DEFAULT_PROVIDER_FILTER,
     DEFAULT_REFILL_THRESHOLD,
@@ -105,6 +107,8 @@ class Settings:
     artist_mute_days: int
     artist_strike_limit: int
     replay_drop: int
+    # Address of the optional MusicDB service; empty means off.
+    musicdb_url: str = ""
 
     @classmethod
     def from_entry(cls, entry: ConfigEntry) -> Settings:
@@ -130,6 +134,9 @@ class Settings:
             ),
             bulk_tracks=int(merged.get(CONF_BULK_TRACKS, DEFAULT_BULK_TRACKS)),
             replay_drop=int(merged.get(CONF_REPLAY_DROP, DEFAULT_REPLAY_DROP)),
+            musicdb_url=str(
+                merged.get(CONF_MUSICDB_URL, DEFAULT_MUSICDB_URL) or ""
+            ).strip(),
             history_minutes=int(
                 merged.get(CONF_HISTORY_MINUTES, DEFAULT_HISTORY_MINUTES)
             ),
